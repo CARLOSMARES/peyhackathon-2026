@@ -1,0 +1,5 @@
+packages:
+  - apps/frontend
+  - libs/js/*
+allowBuilds:
+  esbuild: true

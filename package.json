@@ -1,0 +1,22 @@
+{
+  "name": "peyhackathon-monorepo",
+  "private": true,
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "dev": "node scripts/workspace.mjs dev",
+    "dev:frontend": "node scripts/workspace.mjs frontend",
+    "dev:backend": "node scripts/workspace.mjs backend",
+    "backend:install": "node scripts/workspace.mjs backend-install",
+    "build": "pnpm --filter @peyhackathon/frontend build",
+    "test": "pnpm --filter @peyhackathon/frontend test && node scripts/workspace.mjs backend-test",
+    "test:frontend": "pnpm --filter @peyhackathon/frontend test",
+    "test:backend": "node scripts/workspace.mjs backend-test",
+    "docker:up": "node scripts/workspace.mjs docker-up",
+    "docker:down": "node scripts/workspace.mjs docker-down",
+    "docker:clean": "node scripts/workspace.mjs docker-clean",
+    "docker:logs": "docker compose logs -f",
+    "docker:build": "docker compose build",
+    "docker:ps": "docker compose ps",
+    "vercel-build": "pnpm --filter @peyhackathon/frontend build"
+  }
+}

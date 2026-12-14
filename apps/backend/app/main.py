@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -9,8 +9,11 @@ from sqlalchemy.orm import Session
 from shared_py import greeting
 
 from app.api.health import router as health_router
+from app.api.organizations import router as organizations_router
+from app.api.users import router as users_router
 from app.core.config import get_settings
 from app.core.database import check_database_connection, dispose_engine, get_db
+from app.services.errors import ServiceError
 
 settings = get_settings()
 
@@ -34,6 +37,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(health_router)
+app.include_router(users_router)
+app.include_router(organizations_router)
+
+
+@app.exception_handler(ServiceError)
+async def service_error_handler(_: Request, exc: ServiceError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code, content={"detail": exc.detail}
+    )
 
 
 # Endpoints heredados del monorepo; el frontend consume /api/health y

@@ -20,19 +20,25 @@ Ejemplo de modelo futuro (sin crear tablas de negocio todavía)::
 """
 
 from app.models.base import NAMING_CONVENTION, Base
+from app.models.membership import Membership, OrganizationRole
 from app.models.mixins import SoftDeleteMixin, TimestampMixin, UUIDMixin
+from app.models.organization import Organization
 from app.models.types import UTCDateTime, UUIDType, utc_now
+from app.models.user import User
 
-# Registro centralizado de modelos: importar aquí cada modelo nuevo, p. ej.
-# from app.models.user import User  # noqa: F401
+# Registro centralizado de modelos: importar aquí cada modelo nuevo.
 
 __all__ = [
     "NAMING_CONVENTION",
     "Base",
+    "Membership",
+    "Organization",
+    "OrganizationRole",
     "SoftDeleteMixin",
     "TimestampMixin",
     "UTCDateTime",
     "UUIDMixin",
     "UUIDType",
+    "User",
     "utc_now",
 ]

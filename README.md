@@ -96,9 +96,30 @@ class Example(UUIDMixin, TimestampMixin, SoftDeleteMixin, Base):
 
 Pasos para crear un modelo nuevo: 1) archivo en `app/models/` heredando de los mixins + `Base`; 2) importarlo en `app/models/__init__.py` (registro centralizado — sin esto Alembic no lo ve); 3) autogenerar la migración (abajo).
 
+### Usuarios, organizaciones y membresías
+
+Modelos (`app/models/user.py`, `organization.py`, `membership.py`), schemas (`app/schemas/`), repositories y servicios (`app/services/`) con roles `owner` / `admin` / `member` / `viewer`. El creador de una organización recibe el rol `owner` automáticamente; el email se guarda normalizado (único, `lower(email)` por CHECK) y el slug de la organización es único (se genera desde el nombre si no se indica).
+
+> **Identidad provisional:** como el login/JWT es un issue posterior, los endpoints autenticados reciben la identidad por el header `X-User-ID: <uuid>` (ver `app/api/deps.py`). Es solo una costura de desarrollo —no usar como seguridad en producción—; sobre esa identidad sí se verifica siempre la membresía antes de tocar una organización.
+
+| Endpoint | Acceso |
+| --- | --- |
+| `POST /api/v1/users` | Público (registro; la contraseña se guarda hasheada con PBKDF2, nunca en claro ni en respuestas) |
+| `GET / PATCH /api/v1/users/me` | Usuario autenticado (su propio perfil) |
+| `GET /api/v1/users/{id}` | Uno mismo o quien comparte alguna organización |
+| `POST /api/v1/organizations` | Autenticado; queda como `owner`. `GET /api/v1/organizations` lista solo las propias |
+| `GET /api/v1/organizations/{id}` | Miembros (cualquier rol) |
+| `PATCH /api/v1/organizations/{id}` | `owner` / `admin` |
+| `GET …/{id}/members` | Miembros (cualquier rol) |
+| `POST …/{id}/members` | `owner` / `admin` (body: `user_id` o `email` + rol; solo un `owner` asigna el rol `owner`) |
+| `PATCH …/{id}/members/{user_id}` | `owner` / `admin` con las mismas reglas; prohibido degradar al último `owner` |
+| `DELETE …/{id}/members/{user_id}` | `owner` / `admin`, o uno mismo al salir; prohibido eliminar al último `owner` |
+
+Errores estándar: `401` sin identidad válida, `403` sin membresía o rol insuficiente, `404` recurso inexistente, `409` conflicto (email/slug duplicados, membresía duplicada, último propietario), `422` validación. La documentación interactiva está en `/docs` (OpenAPI).
+
 ### Migraciones (Alembic)
 
-Configuración en `apps/backend/alembic.ini` + `apps/backend/migrations/`; `env.py` toma la conexión de `DATABASE_URL` (vía `Settings`), importa el registro `app.models` y usa `Base.metadata` (de `app.models.base`). Todavía no hay modelos de negocio ni revisiones versionadas. `env.py` además registra un renderer para `UTCDateTime`, sin el cual autogenerate emitía las migraciones sin importar el tipo (fallaban con `NameError` al ejecutarlas).
+Configuración en `apps/backend/alembic.ini` + `apps/backend/migrations/`; `env.py` toma la conexión de `DATABASE_URL` (vía `Settings`), importa el registro `app.models` y usa `Base.metadata` (de `app.models.base`). La primera revisión (`a002634ef591`) crea `users`, `organizations` y `organization_memberships`. `env.py` además registra un renderer para `UTCDateTime`, sin el cual autogenerate emitía las migraciones sin importar el tipo (fallaban con `NameError` al ejecutarlas).
 
 ```sh
 # Desde la raíz del repo, con PostgreSQL levantado:
@@ -108,7 +129,7 @@ apps/backend/.venv/bin/alembic -c apps/backend/alembic.ini upgrade head
 apps/backend/.venv/bin/alembic -c apps/backend/alembic.ini revision --autogenerate -m "descripcion"
 ```
 
-Al crear modelos ORM, impórtalos en el registro `app/models/__init__.py` (no en `env.py`) para que `--autogenerate` los detecte, y genera la revisión. El ciclo completo (autogenerate → `upgrade head` → `downgrade base`) se validó contra PostgreSQL con un modelo sonda temporal, ya retirado.
+Al crear modelos ORM, impórtalos en el registro `app/models/__init__.py` (no en `env.py`) para que `--autogenerate` los detecte, y genera la revisión. El ciclo completo (autogenerate → `upgrade head` → `downgrade base` → `upgrade head`, sin drift entre modelos y migraciones) se validó contra PostgreSQL.
 
 ### Tests del backend
 

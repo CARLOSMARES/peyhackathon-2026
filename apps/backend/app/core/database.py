@@ -2,8 +2,9 @@
 
 Este módulo es la única puerta de acceso a la base de datos para todo el
 backend: expone el ``Engine``, la factoría de sesiones ``SessionLocal``, la
-``Base`` declarativa para futuros modelos ORM, la dependencia reutilizable
-``get_db()`` y la comprobación de conexión usada por el health check.
+dependencia reutilizable ``get_db()`` y la comprobación de conexión usada
+por el health check. La ``Base`` declarativa canónica vive en
+``app.models.base``; aquí se re-exporta por compatibilidad.
 """
 
 import logging
@@ -11,9 +12,10 @@ from collections.abc import Generator
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
+from app.models.base import Base  # noqa: F401  (re-exportado)
 
 logger = logging.getLogger(__name__)
 
@@ -45,10 +47,6 @@ SessionLocal = sessionmaker(
     autoflush=False,
     expire_on_commit=False,
 )
-
-
-class Base(DeclarativeBase):
-    """Base declarativa de la que heredarán los futuros modelos ORM."""
 
 
 def get_db() -> Generator[Session, None, None]:

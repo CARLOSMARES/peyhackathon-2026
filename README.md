@@ -16,7 +16,73 @@ pnpm backend:install
 pnpm dev
 ```
 
-La aplicación queda en `http://localhost:5173` y la API en `http://localhost:8000`. Copia `.env.example` a `.env` si quieres personalizar las variables locales. Para usar PostgreSQL en desarrollo, levanta los servicios con `pnpm docker:up`; el endpoint `GET /api/ready` comprueba la conexión a la base de datos.
+La aplicación queda en `http://localhost:5173` y la API en `http://localhost:8000`. Copia `.env.example` a `.env` si quieres personalizar las variables locales. Para usar PostgreSQL en desarrollo, levanta los servicios con `pnpm docker:up`; el endpoint `GET /api/v1/health` comprueba la conexión real a la base de datos (ver «Backend» más abajo).
+
+## Backend: PostgreSQL, SQLAlchemy y Alembic
+
+La infraestructura de persistencia vive en `apps/backend/app/core/`:
+
+- `config.py` — `Settings` (Pydantic Settings) con `APP_NAME`, `APP_ENV`, `DEBUG`, `DATABASE_URL`, `DB_POOL_SIZE` y `DB_MAX_OVERFLOW`. Lee las variables del entorno o un `.env` (raíz del repo o `apps/backend/.env`); ningún `.env` real se versiona, solo `.env.example`.
+- `database.py` — `Engine` y `SessionLocal` de SQLAlchemy 2.0 (driver `psycopg`), la `Base` declarativa para futuros modelos ORM, la dependencia `get_db()` y `check_database_connection()`.
+
+Los endpoints reutilizan la sesión inyectada con `Depends(get_db)` —nunca crean conexiones propias— y la sesión se cierra (con rollback si hubo error) al terminar cada solicitud:
+
+```python
+from fastapi import Depends
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+
+
+def mi_endpoint(db: Session = Depends(get_db)):
+    ...
+```
+
+### Configurar y ejecutar
+
+```sh
+cp .env.example .env          # variables locales (ajusta credenciales; nunca subas .env)
+pnpm backend:install          # crea apps/backend/.venv e instala dependencias
+pnpm docker:up                # PostgreSQL (bd arranca_db) + API + frontend
+pnpm dev:backend              # o solo el backend, contra el PostgreSQL de docker:up
+curl http://localhost:8000/api/v1/health
+```
+
+Sin Docker también funciona: crea una base `arranca_db` en tu PostgreSQL local con el usuario/clave de `DATABASE_URL` en `.env`, y levanta la API con `pnpm dev:backend`. Para testing/producción se inyecta otro `DATABASE_URL` por variable de entorno (y `APP_ENV=testing`/`production`).
+
+> **Volúmenes creados antes de este cambio:** la base por defecto pasó de `app` a `arranca_db`. Si tu volumen de Docker ya existía con `app`, ejecuta `pnpm docker:clean` (borra los datos) o define en `.env` `POSTGRES_DB=app`, `POSTGRES_USER=app` y `POSTGRES_PASSWORD=app`.
+
+### Health checks
+
+| Endpoint | Qué verifica | Respuesta sin base de datos |
+| --- | --- | --- |
+| `GET /api/v1/health` | Aplicación + conexión real a PostgreSQL (`SELECT 1`) | `503 {"status":"error","database":{"status":"disconnected"}}` |
+| `GET /api/ready` | Alias heredado del anterior, mismo formato | `503` (mismo criterio) |
+| `GET /api/health` | Solo la aplicación (liveness que consume el frontend) | `200` |
+
+Con la base disponible, `GET /api/v1/health` responde `200 {"status":"ok","database":{"status":"connected"}}`. Los errores nunca exponen credenciales ni la cadena de conexión.
+
+### Migraciones (Alembic)
+
+Configuración en `apps/backend/alembic.ini` + `apps/backend/migrations/`; `env.py` toma la conexión de `DATABASE_URL` (vía `Settings`) y el metadata de `app.core.database.Base`. Todavía no hay modelos ni revisiones (fuera de alcance de esta etapa).
+
+```sh
+# Desde la raíz del repo, con PostgreSQL levantado:
+apps/backend/.venv/bin/alembic -c apps/backend/alembic.ini current
+apps/backend/.venv/bin/alembic -c apps/backend/alembic.ini history
+apps/backend/.venv/bin/alembic -c apps/backend/alembic.ini upgrade head
+apps/backend/.venv/bin/alembic -c apps/backend/alembic.ini revision --autogenerate -m "descripcion"
+```
+
+Al crear modelos ORM, impórtalos en `migrations/env.py` (ver el comentario ahí) para que `--autogenerate` los detecte, y genera la revisión.
+
+### Tests del backend
+
+```sh
+pnpm test:backend
+```
+
+Las pruebas no requieren un PostgreSQL real: usan sesiones SQLite en memoria y monkeypatch para simular la base caída.
 
 ## Comandos pnpm
 

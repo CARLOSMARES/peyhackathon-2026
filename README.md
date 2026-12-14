@@ -23,7 +23,8 @@ La aplicación queda en `http://localhost:5173` y la API en `http://localhost:80
 La infraestructura de persistencia vive en `apps/backend/app/core/`:
 
 - `config.py` — `Settings` (Pydantic Settings) con `APP_NAME`, `APP_ENV`, `DEBUG`, `DATABASE_URL`, `DB_POOL_SIZE` y `DB_MAX_OVERFLOW`. Lee las variables del entorno o un `.env` (raíz del repo o `apps/backend/.env`); ningún `.env` real se versiona, solo `.env.example`.
-- `database.py` — `Engine` y `SessionLocal` de SQLAlchemy 2.0 (driver `psycopg`), la `Base` declarativa para futuros modelos ORM, la dependencia `get_db()` y `check_database_connection()`.
+- `database.py` — `Engine` y `SessionLocal` de SQLAlchemy 2.0 (driver `psycopg`), la dependencia `get_db()` y `check_database_connection()`. La `Base` declarativa canónica vive en `app/models/base.py` (ver abajo) y se re-exporta desde aquí por compatibilidad.
+- `app/models/` — `base.py` (`Base` + convenciones de nombres), `mixins.py` (`UUIDMixin`, `TimestampMixin`, `SoftDeleteMixin`), `types.py` (`UUIDType`, `UTCDateTime`, `utc_now`) y `__init__.py` como registro centralizado de modelos.
 
 Los endpoints reutilizan la sesión inyectada con `Depends(get_db)` —nunca crean conexiones propias— y la sesión se cierra (con rollback si hubo error) al terminar cada solicitud:
 
@@ -62,9 +63,42 @@ Sin Docker también funciona: crea una base `arranca_db` en tu PostgreSQL local 
 
 Con la base disponible, `GET /api/v1/health` responde `200 {"status":"ok","database":{"status":"connected"}}`. Los errores nunca exponen credenciales ni la cadena de conexión.
 
+### Modelos ORM: convenciones y mixins
+
+Toda entidad hereda de `Base` y compone solo los mixins que necesita (nunca se crean tablas de negocio en la base):
+
+```python
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base
+from app.models.mixins import SoftDeleteMixin, TimestampMixin, UUIDMixin
+
+
+class Example(UUIDMixin, TimestampMixin, SoftDeleteMixin, Base):
+    __tablename__ = "examples"
+
+    name: Mapped[str] = mapped_column(nullable=False, length=150)
+    # Con FK a otra entidad: mapped_column(UUIDType, ForeignKey("other_table.id"))
+```
+
+- `UUIDMixin` — `id` UUID (`Mapped[uuid.UUID]`) con generación automática (`uuid4`). En PostgreSQL es `UUID` nativo; en SQLite (tests) `CHAR(32)`, siempre como `uuid.UUID` en Python. Sirve igual para PK y para FKs.
+- `TimestampMixin` — `created_at` y `updated_at` (`UTCDateTime` → `TIMESTAMP WITH TIME ZONE` en PostgreSQL), no nulos, en UTC. Se completan solos al insertar y `updated_at` se refresca en cada UPDATE del ORM.
+- `SoftDeleteMixin` (opt-in, no va en todas las entidades) — `deleted_at` nullable + `soft_delete()`/`is_deleted`. Filtrar `deleted_at IS NULL` queda a cargo de cada consulta/repositorio.
+- **Convenciones de nombres** (`Base.metadata.naming_convention`, centralizadas en `app/models/base.py`):
+
+| Restricción | Patrón |
+| --- | --- |
+| PK | `pk_<table>` |
+| FK | `fk_<table>_<column>_<referred_table>` |
+| Índice | `ix_<table>_<column>` |
+| Único | `uq_<table>_<column>` |
+| CHECK | `ck_<table>_<name>` |
+
+Pasos para crear un modelo nuevo: 1) archivo en `app/models/` heredando de los mixins + `Base`; 2) importarlo en `app/models/__init__.py` (registro centralizado — sin esto Alembic no lo ve); 3) autogenerar la migración (abajo).
+
 ### Migraciones (Alembic)
 
-Configuración en `apps/backend/alembic.ini` + `apps/backend/migrations/`; `env.py` toma la conexión de `DATABASE_URL` (vía `Settings`) y el metadata de `app.core.database.Base`. Todavía no hay modelos ni revisiones (fuera de alcance de esta etapa).
+Configuración en `apps/backend/alembic.ini` + `apps/backend/migrations/`; `env.py` toma la conexión de `DATABASE_URL` (vía `Settings`), importa el registro `app.models` y usa `Base.metadata` (de `app.models.base`). Todavía no hay modelos de negocio ni revisiones versionadas. `env.py` además registra un renderer para `UTCDateTime`, sin el cual autogenerate emitía las migraciones sin importar el tipo (fallaban con `NameError` al ejecutarlas).
 
 ```sh
 # Desde la raíz del repo, con PostgreSQL levantado:
@@ -74,7 +108,7 @@ apps/backend/.venv/bin/alembic -c apps/backend/alembic.ini upgrade head
 apps/backend/.venv/bin/alembic -c apps/backend/alembic.ini revision --autogenerate -m "descripcion"
 ```
 
-Al crear modelos ORM, impórtalos en `migrations/env.py` (ver el comentario ahí) para que `--autogenerate` los detecte, y genera la revisión.
+Al crear modelos ORM, impórtalos en el registro `app/models/__init__.py` (no en `env.py`) para que `--autogenerate` los detecte, y genera la revisión. El ciclo completo (autogenerate → `upgrade head` → `downgrade base`) se validó contra PostgreSQL con un modelo sonda temporal, ya retirado.
 
 ### Tests del backend
 

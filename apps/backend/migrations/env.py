@@ -14,10 +14,26 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.core.config import get_settings  # noqa: E402
-from app.core.database import Base  # noqa: E402
 
-# Cuando existan modelos ORM, importarlos aquí para que autogenerate los
-# detecte, p. ej.: ``from app import models  # noqa: F401``
+import app.models  # noqa: E402,F401  (registro centralizado de modelos)
+from app.models.base import Base  # noqa: E402
+from app.models.types import UTCDateTime  # noqa: E402
+
+
+def render_item(type_, object_, autogen_context):  # noqa: ANN001, ANN202
+    """Renderiza UTCDateTime en las migraciones autogeneradas.
+
+    Sin esto, autogenerate escribe ``app.models.types.UTCDateTime(...)``
+    sin importar el tipo y la migración falla con ``NameError``.
+    """
+    if type_ == "type" and isinstance(object_, UTCDateTime):
+        if autogen_context.imports is not None:
+            autogen_context.imports.add(
+                "from app.models.types import UTCDateTime"
+            )
+        return "UTCDateTime(timezone=True)"
+    return False
+
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -59,6 +75,7 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
+        render_item=render_item,
     )
 
     with context.begin_transaction():
@@ -80,7 +97,9 @@ def run_migrations_online() -> None:
 
     with connectable.connect() as connection:
         context.configure(
-            connection=connection, target_metadata=target_metadata
+            connection=connection,
+            target_metadata=target_metadata,
+            render_item=render_item,
         )
 
         with context.begin_transaction():

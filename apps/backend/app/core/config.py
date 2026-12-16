@@ -9,7 +9,7 @@ directas desde el directorio del backend.
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
@@ -42,6 +42,23 @@ class Settings(BaseSettings):
     db_max_overflow: int = Field(default=10, ge=0)
 
     cors_origins: str = "http://localhost:5173,http://localhost:4173"
+    jwt_secret: str = Field(
+        default="local-development-secret-change-before-deploy",
+        min_length=32,
+    )
+    access_token_expire_minutes: int = Field(default=60, gt=0)
+    pey_api_url: str = "https://api.pey.mx"
+    pey_api_key: SecretStr = SecretStr("")
+    pey_webhook_secret: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def require_production_jwt_secret(self) -> "Settings":
+        if (
+            self.app_env.lower() in {"production", "prod"}
+            and self.jwt_secret == "local-development-secret-change-before-deploy"
+        ):
+            raise ValueError("JWT_SECRET must be configured in production.")
+        return self
 
     @property
     def sqlalchemy_url(self) -> str:

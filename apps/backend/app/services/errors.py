@@ -32,3 +32,13 @@ class ForbiddenError(ServiceError):
 class ConflictError(ServiceError):
     status_code = 409
     default_detail = "Conflicto con el estado actual del recurso."
+
+
+class BadGatewayError(ServiceError):
+    status_code = 502
+    default_detail = "El proveedor de pagos no pudo completar la solicitud."
+
+
+class ServiceUnavailableError(ServiceError):
+    status_code = 503
+    default_detail = "El servicio de pagos no está configurado."

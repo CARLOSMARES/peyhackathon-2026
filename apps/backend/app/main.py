@@ -6,10 +6,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from shared_py import greeting
-
 from app.api.health import router as health_router
+from app.api.auth import router as auth_router
 from app.api.organizations import router as organizations_router
+from app.api.quotes import router as quotes_router
 from app.api.users import router as users_router
 from app.core.config import get_settings
 from app.core.database import check_database_connection, dispose_engine, get_db
@@ -37,8 +37,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(health_router)
+app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(organizations_router)
+app.include_router(quotes_router)
 
 
 @app.exception_handler(ServiceError)
@@ -52,7 +54,7 @@ async def service_error_handler(_: Request, exc: ServiceError) -> JSONResponse:
 # /api/v1/health es el health check oficial que verifica PostgreSQL.
 @app.get("/api/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "message": greeting("Peyhackathon")}
+    return {"status": "ok", "message": "Hola, Peyhackathon"}
 
 
 @app.get("/api/ready", response_model=None)

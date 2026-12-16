@@ -100,11 +100,14 @@ Pasos para crear un modelo nuevo: 1) archivo en `app/models/` heredando de los m
 
 Modelos (`app/models/user.py`, `organization.py`, `membership.py`), schemas (`app/schemas/`), repositories y servicios (`app/services/`) con roles `owner` / `admin` / `member` / `viewer`. El creador de una organización recibe el rol `owner` automáticamente; el email se guarda normalizado (único, `lower(email)` por CHECK) y el slug de la organización es único (se genera desde el nombre si no se indica).
 
-> **Identidad provisional:** como el login/JWT es un issue posterior, los endpoints autenticados reciben la identidad por el header `X-User-ID: <uuid>` (ver `app/api/deps.py`). Es solo una costura de desarrollo —no usar como seguridad en producción—; sobre esa identidad sí se verifica siempre la membresía antes de tocar una organización.
+El frontend comparte el origen de la API mediante el proxy de Vite durante el desarrollo y Nginx en Docker. Tras iniciar sesión, guarda el token de acceso y lo envía como `Authorization: Bearer <token>` a los endpoints protegidos; la sesión se valida de nuevo al recargar la página. El encabezado `X-User-ID` ya no autentica solicitudes.
+
+Configura `JWT_SECRET` con una clave aleatoria de al menos 32 caracteres y `ACCESS_TOKEN_EXPIRE_MINUTES` con la duración deseada. El valor de ejemplo funciona solo en desarrollo; el backend rechaza el secreto de ejemplo cuando `APP_ENV=production`.
 
 | Endpoint | Acceso |
 | --- | --- |
 | `POST /api/v1/users` | Público (registro; la contraseña se guarda hasheada con PBKDF2, nunca en claro ni en respuestas) |
+| `POST /api/v1/auth/login` | Público (login; devuelve JWT Bearer con vencimiento) |
 | `GET / PATCH /api/v1/users/me` | Usuario autenticado (su propio perfil) |
 | `GET /api/v1/users/{id}` | Uno mismo o quien comparte alguna organización |
 | `POST /api/v1/organizations` | Autenticado; queda como `owner`. `GET /api/v1/organizations` lista solo las propias |
@@ -173,7 +176,7 @@ vercel.json
 
 ## Despliegue
 
-- **Vercel:** importa el repositorio como un único proyecto desde la raíz. `vercel.json` instala el workspace, construye React y publica `apps/frontend/dist`. Configura `VITE_API_URL` con la URL pública de la API. Vercel sirve el frontend; PostgreSQL y FastAPI deben desplegarse en un servicio de contenedores.
+- **Vercel:** despliega el frontend desde la raíz del repositorio; `vercel.json` construye React y publica `apps/frontend/dist`. Despliega la API como un proyecto separado con `apps/backend` como directorio raíz. Configura en producción `DATABASE_URL` (PostgreSQL), `JWT_SECRET`, `APP_ENV=production`, `DEBUG=false`, `DB_POOL_SIZE=1`, `DB_MAX_OVERFLOW=0`, `CORS_ORIGINS` con el origen del frontend, `PEY_API_KEY` y `PEY_WEBHOOK_SECRET`. Aplica las migraciones con `alembic -c apps/backend/alembic.ini upgrade head` antes de enviar tráfico. El webhook de Pey usa `/api/v1/webhooks/pey` en el dominio de la API.
 - **Jenkins:** configura un agente Linux con Docker Compose, Node/corepack, Python y el plugin SSH Agent. Agrega la credencial SSH `monorepo-deploy-key` y define `DEPLOY_USER`, `DEPLOY_HOST` y `DEPLOY_PATH` en Jenkins. El directorio remoto debe contener el clon del repositorio y Docker Compose disponible. El despliegue se ejecuta en la rama `main`.
 
 Las imágenes y dependencias se construyen en CI; no guardes credenciales ni archivos `.env` en el repositorio.

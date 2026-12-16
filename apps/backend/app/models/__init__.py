@@ -23,6 +23,7 @@ from app.models.base import NAMING_CONVENTION, Base
 from app.models.membership import Membership, OrganizationRole
 from app.models.mixins import SoftDeleteMixin, TimestampMixin, UUIDMixin
 from app.models.organization import Organization
+from app.models.quote import Quote, QuotePayment, QuotePaymentRequest
 from app.models.types import UTCDateTime, UUIDType, utc_now
 from app.models.user import User
 
@@ -34,6 +35,9 @@ __all__ = [
     "Membership",
     "Organization",
     "OrganizationRole",
+    "Quote",
+    "QuotePayment",
+    "QuotePaymentRequest",
     "SoftDeleteMixin",
     "TimestampMixin",
     "UTCDateTime",

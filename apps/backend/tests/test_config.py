@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 
 from app.core.config import Settings, get_settings
 
@@ -9,6 +10,11 @@ ENV_VARS = [
     "DATABASE_URL",
     "DB_POOL_SIZE",
     "DB_MAX_OVERFLOW",
+    "JWT_SECRET",
+    "ACCESS_TOKEN_EXPIRE_MINUTES",
+    "PEY_API_URL",
+    "PEY_API_KEY",
+    "PEY_WEBHOOK_SECRET",
 ]
 
 
@@ -65,3 +71,15 @@ def test_masked_database_url_hides_password(monkeypatch) -> None:
     settings = Settings(_env_file=None)
 
     assert "secret" not in settings.masked_database_url
+
+
+def test_production_requires_a_configured_jwt_secret() -> None:
+    with pytest.raises(ValidationError, match="JWT_SECRET"):
+        Settings(_env_file=None, app_env="production")
+
+    settings = Settings(
+        _env_file=None,
+        app_env="production",
+        jwt_secret="a-production-secret-that-is-not-the-example",
+    )
+    assert settings.jwt_secret != "local-development-secret-change-before-deploy"

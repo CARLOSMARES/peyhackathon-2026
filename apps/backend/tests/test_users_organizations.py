@@ -1,3 +1,8 @@
+import base64
+import hashlib
+import hmac
+import json
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -9,9 +14,12 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.database import get_db
-from app.core.security import verify_password
+from app.core.config import get_settings
+from app.core.security import create_access_token, verify_password
 from app.main import app
 from app.models import Base, Membership, Organization, User
+from app.models import Quote, QuotePayment
+from app.services.pey_client import PeyQr
 from app.services.organization_service import slugify
 
 
@@ -59,7 +67,9 @@ def insert_user(factory, email: str, first_name: str = "Ana") -> User:
 
 
 def headers(user) -> dict[str, str]:
-    return {"X-User-ID": str(user["id"] if isinstance(user, dict) else user.id)}
+    user_id = user["id"] if isinstance(user, dict) else user.id
+    token, _ = create_access_token(uuid.UUID(str(user_id)))
+    return {"Authorization": f"Bearer {token}"}
 
 
 def api_create_user(client, email: str, **overrides) -> dict:
@@ -93,6 +103,34 @@ def add_member(client, owner, org_id: str, **payload) -> dict:
     )
     assert response.status_code == 201, response.text
     return response.json()
+
+
+def api_create_quote(client, owner, **overrides) -> dict:
+    payload = {
+        "customer_name": "Clínica Sol",
+        "project_description": "Sitio web",
+        "total_amount": "15000.00",
+        "deposit_amount": "4500.00",
+    }
+    payload.update(overrides)
+    response = client.post("/api/v1/quotes", headers=headers(owner), json=payload)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def signed_webhook_headers(secret: bytes, webhook_id: str, body: bytes) -> dict[str, str]:
+    timestamp = str(int(time.time()))
+    signed_content = b".".join(
+        (webhook_id.encode("utf-8"), timestamp.encode("ascii"), body)
+    )
+    signature = base64.b64encode(
+        hmac.new(secret, signed_content, hashlib.sha256).digest()
+    ).decode("ascii")
+    return {
+        "webhook-id": webhook_id,
+        "webhook-timestamp": timestamp,
+        "webhook-signature": f"v1,{signature}",
+    }
 
 
 # --- Usuarios --------------------------------------------------------------
@@ -167,13 +205,19 @@ def test_my_profile_requires_valid_identity(env) -> None:
     assert env.client.get("/api/v1/users/me").status_code == 401
     assert (
         env.client.get(
-            "/api/v1/users/me", headers={"X-User-ID": "no-uuid"}
+            "/api/v1/users/me", headers={"Authorization": "Bearer no-uuid"}
         ).status_code
         == 401
     )
     assert (
         env.client.get(
-            "/api/v1/users/me", headers={"X-User-ID": str(uuid.uuid4())}
+            "/api/v1/users/me", headers={"Authorization": "Bearer " + create_access_token(uuid.uuid4())[0]}
+        ).status_code
+        == 401
+    )
+    assert (
+        env.client.get(
+            "/api/v1/users/me", headers={"X-User-ID": str(user.id)}
         ).status_code
         == 401
     )
@@ -547,6 +591,10 @@ def test_openapi_documents_users_and_organizations(env) -> None:
     assert response.status_code == 200
     paths = response.json()["paths"]
     for path in (
+        "/api/v1/auth/login",
+        "/api/v1/quotes",
+        "/api/v1/public/quotes/{token}",
+        "/api/v1/webhooks/pey",
         "/api/v1/users",
         "/api/v1/users/me",
         "/api/v1/users/{user_id}",
@@ -556,3 +604,251 @@ def test_openapi_documents_users_and_organizations(env) -> None:
         "/api/v1/organizations/{organization_id}/members/{user_id}",
     ):
         assert path in paths, path
+
+
+def test_quote_is_private_until_shared_and_customer_can_approve(env) -> None:
+    owner = insert_user(env.factory, "quote-owner@test.com")
+    outsider = insert_user(env.factory, "quote-outsider@test.com")
+    quote = api_create_quote(env.client, owner)
+
+    assert quote["status"] == "draft"
+    assert quote["amount_paid"] == "0.00"
+    assert env.client.get(
+        f"/api/v1/quotes/{quote['id']}", headers=headers(outsider)
+    ).status_code == 404
+    assert env.client.get(
+        f"/api/v1/quotes/{quote['id']}"
+    ).status_code == 401
+
+    shared = env.client.post(
+        f"/api/v1/quotes/{quote['id']}/share", headers=headers(owner)
+    )
+    assert shared.status_code == 200
+    share_token = shared.json()["share_token"]
+    public_url = f"/api/v1/public/quotes/{share_token}"
+    public_quote = env.client.get(public_url)
+    assert public_quote.status_code == 200
+    assert public_quote.json()["status"] == "sent"
+    assert "owner_id" not in public_quote.json()
+    assert env.client.patch(
+        f"/api/v1/quotes/{quote['id']}",
+        headers=headers(owner),
+        json={"customer_name": "Otro cliente"},
+    ).status_code == 409
+
+    accepted = env.client.post(f"{public_url}/accept")
+    assert accepted.status_code == 200
+    assert accepted.json()["status"] == "approved"
+    assert accepted.json()["payment_qr"] is None
+
+    db = env.factory()
+    try:
+        stored = db.get(Quote, uuid.UUID(quote["id"]))
+        assert stored is not None
+        assert stored.share_token_hash != share_token
+        assert stored.share_token_hash is not None
+    finally:
+        db.close()
+
+
+def test_public_quote_qr_uses_pey_and_reuses_active_request(env, monkeypatch) -> None:
+    owner = insert_user(env.factory, "qr-owner@test.com")
+    quote = api_create_quote(env.client, owner)
+    token = env.client.post(
+        f"/api/v1/quotes/{quote['id']}/share", headers=headers(owner)
+    ).json()["share_token"]
+    public_url = f"/api/v1/public/quotes/{token}"
+    env.client.post(f"{public_url}/accept")
+    calls = []
+
+    def create_qr(*, amount, concept, num_ref):
+        calls.append((amount, concept, num_ref))
+        return PeyQr(id="pey-qr-123", qr_string='{"IDC":"pey-qr-123"}')
+
+    monkeypatch.setattr("app.services.quote_service.pey_client.create_codi_qr", create_qr)
+
+    first = env.client.post(f"{public_url}/payment-qr")
+    second = env.client.post(f"{public_url}/payment-qr")
+
+    assert first.status_code == 200, first.text
+    assert first.json()["payment_qr"]["amount"] == "4500.00"
+    assert first.json()["payment_qr"]["image_data"].startswith("data:image/png;base64,")
+    assert second.json()["payment_qr"] == first.json()["payment_qr"]
+    assert len(calls) == 1
+    assert calls[0][1] == "Anticipo Clínica Sol"
+    assert calls[0][2].isdigit() and len(calls[0][2]) <= 7
+
+
+def test_signed_payment_webhook_is_idempotent_and_starts_project(env, monkeypatch) -> None:
+    owner = insert_user(env.factory, "payment-owner@test.com")
+    quote = api_create_quote(env.client, owner)
+    token = env.client.post(
+        f"/api/v1/quotes/{quote['id']}/share", headers=headers(owner)
+    ).json()["share_token"]
+    public_url = f"/api/v1/public/quotes/{token}"
+    env.client.post(f"{public_url}/accept")
+    monkeypatch.setattr(
+        "app.services.quote_service.pey_client.create_codi_qr",
+        lambda **_: PeyQr(id="pey-qr-paid", qr_string="QR payload"),
+    )
+    assert env.client.post(f"{public_url}/payment-qr").status_code == 200
+
+    secret = b"private-test-webhook-secret"
+    monkeypatch.setenv(
+        "PEY_WEBHOOK_SECRET",
+        "whsec_" + base64.b64encode(secret).decode("ascii"),
+    )
+    get_settings.cache_clear()
+    event = {
+        "type": "codi.qr.payment_received",
+        "amount": 3000,
+        "codiQrId": "pey-qr-paid",
+        "transactionId": "pey-transaction-partial",
+        "datePaid": int(time.time()),
+        "apiKeyId": "pey-api-key",
+        "concept": "Anticipo Clínica Sol",
+    }
+    body = json.dumps(event, separators=(",", ":")).encode("utf-8")
+    headers_signed = signed_webhook_headers(secret, "webhook-event-001", body)
+
+    bad_signature = env.client.post(
+        "/api/v1/webhooks/pey",
+        content=body,
+        headers={**headers_signed, "webhook-signature": "v1,invalid"},
+    )
+    assert bad_signature.status_code == 401
+
+    partial_payment = env.client.post(
+        "/api/v1/webhooks/pey",
+        content=body,
+        headers=headers_signed,
+    )
+    still_waiting = env.client.get("/api/v1/quotes", headers=headers(owner)).json()[0]
+    assert partial_payment.status_code == 200
+    assert still_waiting["status"] == "approved"
+    assert still_waiting["amount_paid"] == "3000.00"
+
+    completed_event = {**event, "amount": 1500, "transactionId": "pey-transaction-001"}
+    completed_body = json.dumps(completed_event, separators=(",", ":")).encode("utf-8")
+    completed_headers = signed_webhook_headers(secret, "webhook-event-002", completed_body)
+    delivered = env.client.post(
+        "/api/v1/webhooks/pey", content=completed_body, headers=completed_headers
+    )
+    duplicate_delivery = env.client.post(
+        "/api/v1/webhooks/pey", content=completed_body, headers=completed_headers
+    )
+    new_delivery_same_payment = env.client.post(
+        "/api/v1/webhooks/pey",
+        content=completed_body,
+        headers=signed_webhook_headers(secret, "webhook-event-003", completed_body),
+    )
+    assert delivered.status_code == 200
+    assert delivered.json()["processed"] is True
+    assert duplicate_delivery.json()["processed"] is False
+    assert new_delivery_same_payment.json()["processed"] is False
+
+    db = env.factory()
+    try:
+        stored = db.get(Quote, uuid.UUID(quote["id"]))
+        assert stored is not None
+        project_started_at = stored.project_started_at
+    finally:
+        db.close()
+
+    overpayment_event = {
+        **completed_event,
+        "amount": 4500,
+        "transactionId": "pey-transaction-extra",
+    }
+    overpayment_body = json.dumps(overpayment_event, separators=(",", ":")).encode("utf-8")
+    overpayment = env.client.post(
+        "/api/v1/webhooks/pey",
+        content=overpayment_body,
+        headers=signed_webhook_headers(secret, "webhook-event-004", overpayment_body),
+    )
+    assert overpayment.status_code == 200
+
+    db = env.factory()
+    try:
+        stored = db.get(Quote, uuid.UUID(quote["id"]))
+        assert stored is not None
+        assert stored.status == "paid"
+        assert stored.project_started_at == project_started_at
+        assert db.query(QuotePayment).count() == 3
+    finally:
+        db.close()
+
+    get_settings.cache_clear()
+
+
+def test_unconfigured_payment_gateway_does_not_fake_a_qr(env) -> None:
+    owner = insert_user(env.factory, "unconfigured-owner@test.com")
+    quote = api_create_quote(env.client, owner)
+    token = env.client.post(
+        f"/api/v1/quotes/{quote['id']}/share", headers=headers(owner)
+    ).json()["share_token"]
+    public_url = f"/api/v1/public/quotes/{token}"
+    env.client.post(f"{public_url}/accept")
+
+    response = env.client.post(f"{public_url}/payment-qr")
+
+    assert response.status_code == 503
+    assert "PEY_API_KEY" in response.json()["detail"]
+
+
+def test_login_returns_bearer_token_and_updates_last_login(env) -> None:
+    api_create_user(env.client, "login@test.com")
+
+    failed = env.client.post(
+        "/api/v1/auth/login",
+        json={"email": "login@test.com", "password": "incorrecta"},
+    )
+    assert failed.status_code == 401
+    assert failed.json()["detail"] == "Correo electrónico o contraseña incorrectos."
+
+    response = env.client.post(
+        "/api/v1/auth/login",
+        json={"email": " LOGIN@Test.com ", "password": "secreto123"},
+    )
+
+    assert response.status_code == 200
+    session = response.json()
+    assert session["token_type"] == "bearer"
+    assert session["expires_in"] > 0
+    assert session["user"]["email"] == "login@test.com"
+    assert session["user"]["last_login_at"] is not None
+    assert "password_hash" not in session["user"]
+
+    profile = env.client.get(
+        "/api/v1/users/me",
+        headers={"Authorization": f"Bearer {session['access_token']}"},
+    )
+    assert profile.status_code == 200
+    assert profile.json()["id"] == session["user"]["id"]
+
+
+def test_inactive_user_cannot_log_in(env) -> None:
+    created = api_create_user(env.client, "inactive@test.com")
+    db = env.factory()
+    try:
+        user = db.get(User, uuid.UUID(created["id"]))
+        assert user is not None
+        user.is_active = False
+        db.commit()
+    finally:
+        db.close()
+
+    response = env.client.post(
+        "/api/v1/auth/login",
+        json={"email": "inactive@test.com", "password": "secreto123"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Correo electrónico o contraseña incorrectos."
+    db = env.factory()
+    try:
+        user = db.get(User, uuid.UUID(created["id"]))
+        assert user is not None
+        assert user.last_login_at is None
+    finally:
+        db.close()

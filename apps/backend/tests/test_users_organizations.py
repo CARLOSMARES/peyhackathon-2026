@@ -16,7 +16,7 @@ from sqlalchemy.pool import StaticPool
 from app.core.database import get_db
 from app.core.config import get_settings
 from app.core.security import create_access_token, verify_password
-from app.main import app
+from app.main import api, app
 from app.models import Base, Membership, Organization, User
 from app.models import Quote, QuotePayment
 from app.services.pey_client import PeyQr
@@ -42,11 +42,11 @@ def env():
         finally:
             db.close()
 
-    app.dependency_overrides[get_db] = override_get_db
+    api.dependency_overrides[get_db] = override_get_db
     try:
         yield SimpleNamespace(client=TestClient(app), factory=factory)
     finally:
-        app.dependency_overrides.clear()
+        api.dependency_overrides.clear()
         engine.dispose()
 
 

@@ -10,6 +10,8 @@ ENV_VARS = [
     "DATABASE_URL",
     "DB_POOL_SIZE",
     "DB_MAX_OVERFLOW",
+    "CORS_ORIGINS",
+    "FRONTEND_URL",
     "JWT_SECRET",
     "ACCESS_TOKEN_EXPIRE_MINUTES",
     "PEY_API_URL",
@@ -47,6 +49,19 @@ def test_reads_values_from_environment(monkeypatch) -> None:
 
     assert settings.app_env == "testing"
     assert settings.db_pool_size == 7
+
+
+def test_frontend_url_is_allowed_even_when_cors_origins_is_overridden() -> None:
+    settings = Settings(
+        _env_file=None,
+        cors_origins="https://admin.example",
+        frontend_url="https://peyhackathon-2026.vercel.app/",
+    )
+
+    assert settings.cors_origin_list == [
+        "https://admin.example",
+        "https://peyhackathon-2026.vercel.app",
+    ]
 
 
 def test_sqlalchemy_url_normalizes_legacy_postgresql_scheme(monkeypatch) -> None:

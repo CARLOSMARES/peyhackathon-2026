@@ -8,6 +8,7 @@ directas desde el directorio del backend.
 
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -42,6 +43,7 @@ class Settings(BaseSettings):
     db_max_overflow: int = Field(default=10, ge=0)
 
     cors_origins: str = "http://localhost:5173,http://localhost:4173"
+    frontend_url: str = "https://peyhackathon-2026.vercel.app"
     jwt_secret: str = Field(
         default="local-development-secret-change-before-deploy",
         min_length=32,
@@ -84,7 +86,20 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        origins = [
+            origin.strip()
+            for origin in self.cors_origins.split(",")
+            if origin.strip()
+        ]
+        frontend = urlsplit(self.frontend_url)
+        frontend_origin = (
+            f"{frontend.scheme}://{frontend.netloc}"
+            if frontend.scheme and frontend.netloc
+            else ""
+        )
+        if frontend_origin and frontend_origin not in origins:
+            origins.append(frontend_origin)
+        return origins
 
 
 @lru_cache

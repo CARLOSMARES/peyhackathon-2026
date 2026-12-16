@@ -50,7 +50,10 @@ export type PublicQuote = {
   } | null;
 };
 
-const apiBaseUrl = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+const productionApiUrl = import.meta.env.PROD
+  ? 'https://peyhackathon-2026-api.vercel.app'
+  : '';
+const apiBaseUrl = (import.meta.env.VITE_API_URL || productionApiUrl).replace(/\/+$/, '');
 
 export class ApiError extends Error {
   constructor(
